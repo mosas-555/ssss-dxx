@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>صالون عمر | برنامج الولاء</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+</head>
+<body>
+
+<div class="container">
+  <div class="header">
+    <span class="brand-badge">نادي عملاء صالون عمر</span>
+    <h1>صالون عمر</h1>
+    <p class="subtitle">كل حلاقة بتقربك من هديتك الجاية</p>
+  </div>
+
+  <!-- شاشة تسجيل الدخول -->
+  <div id="login-section">
+    <input type="text" id="cust-name" placeholder="اسمك بالكامل (مثلاً: مصطفى)">
+    <input type="tel" id="cust-phone" placeholder="رقم موبايلك (مثلاً: 010xxxxxxxx)">
+    <button class="btn" onclick="loginCustomer()">دخول لحسابي</button>
+  </div>
+
+  <!-- لوحة تحكم الزبون -->
+  <div id="dashboard-section" class="hidden">
+    <p style="font-weight: 700; font-size: 17px;">أهلاً يا <span id="display-name" style="color: var(--burgundy);"></span> 👋</p>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-value" id="haircuts-count">0</div>
+        <div class="stat-label">إجمالي الحلقات</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value" id="streak-count">0 🔥</div>
+        <div class="stat-label">الاستريك الحالي</div>
+      </div>
+    </div>
+
+    <div class="progress-box">
+      <div class="progress-header">
+        <span>المكافأة القادمة (حلاقة مجانية)</span>
+        <span id="reward-text">0 / 5</span>
+      </div>
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="progress-fill" style="width: 0%;"></div>
+      </div>
+    </div>
+
+    <button class="btn" id="scan-btn" onclick="startScanner()">📷 امسح كود الحلاقة الآن</button>
+    <div id="reader" class="hidden"></div>
+    <div id="status-msg" class="alert"></div>
+
+    <button class="btn btn-outline" onclick="logout()">تسجيل خروج</button>
+  </div>
+</div>
+
+<script>
+  const SUPABASE_URL = 'https://ykpnrnfguhifjgxejvyw.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_ViUALrmdoNHkjvxwbin0Gw_2CVLR3ND';
+  const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  let currentUser = null;
+  let html5QrCode = null;
+
+  window.onload = async () => {
+    const savedPhone = localStorage.getItem('omar_salon_phone');
+    if (savedPhone) {
+      await fetchAndShowUser(savedPhone);
+    }
+  };
+
+  async function loginCustomer() {
+    const name = document.getElementById('cust-name').value.trim();
+    const phone = document.getElementById('cust-phone').value.trim();
+    if (!name || !phone) return alert('من فضلك اكتب اسمك ورقم موبايلك');
+
+    let { data: existing } = await db.from('customers').select('*').eq('phone', phone).single();
+    if (!existing) {
+      const { data: created } = await db.from('customers').insert([{ phone, name }]).select().single();
+      existing = created;
+    }
+
+    localStorage.setItem('omar_salon_phone', phone);
+    renderDashboard(existing);
+  }
+
+  async function fetchAndShowUser(phone) {
+    const { data } = await db.from('customers').select('*').eq('phone', phone).single();
+    if (data) renderDashboard(data);
+  }
+
+  function renderDashboard(user) {
+    currentUser = user;
+    document.getElementById('login-section').classList.add('hidden');
+    document.getElementById('dashboard-section').classList.remove('hidden');
+
+    document.getElementById('display-name').innerText = user.name;
+    document.getElementById('haircuts-count').innerText = user.haircuts_count;
+    document.getElementById('streak-count').innerText = user.streak_count + ' 🔥';
+
+    const progress = user.haircuts_count % 5;
+    document.getElementById('reward-text').innerText = `${progress} / 5`;
+    document.getElementById('progress-fill').style.width = `${(progress / 5) * 100}%`;
+  }
+
+  function startScanner() {
+    const readerDiv = document.getElementById('reader');
+    readerDiv.classList.remove('hidden');
+    document.getElementById('scan-btn').classList.add('hidden');
+
+    html5QrCode = new Html5Qrcode("reader");
+    html5QrCode.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 220, height: 220 } },
+      async (decodedText) => {
+        await html5QrCode.stop();
+        readerDiv.classList.add('hidden');
+        document.getElementById('scan-btn').classList.remove('hidden');
+        verifyToken(decodedText);
+      }
+    ).catch(err => {
+      showMessage('تأكد من إعطاء صلاحية الكاميرا للمتصفح', 'error');
+    });
+  }
+
+  async function verifyToken(token) {
+    const { data: qrData } = await db.from('qr_tokens').select('*').eq('token', token).single();
+
+    if (!qrData) return showMessage('❌ كود غير صحيح!', 'error');
+    if (qrData.is_used) return showMessage('⚠️ الكود ده اتستخدم قبل كده!', 'error');
+
+    const diffMinutes = (new Date() - new Date(qrData.created_at)) / 60000;
+    if (diffMinutes > 3) return showMessage('⏳ انتهت صلاحية الكود، اطلب من عمر كود جديد', 'error');
+
+    await db.from('qr_tokens').update({
+      is_used: true,
+      used_by_name: currentUser.name,
+      used_by_phone: currentUser.phone
+    }).eq('token', token);
+
+    let newStreak = 1;
+    if (currentUser.last_visit) {
+      const daysSinceLast = (new Date() - new Date(currentUser.last_visit)) / (1000 * 60 * 60 * 24);
+      if (daysSinceLast <= 25) newStreak = currentUser.streak_count + 1;
+    }
+
+    const newCount = currentUser.haircuts_count + 1;
+    const { data: updatedUser } = await db.from('customers').update({
+      haircuts_count: newCount,
+      streak_count: newStreak,
+      last_visit: new Date().toISOString()
+    }).eq('phone', currentUser.phone).select().single();
+
+    renderDashboard(updatedUser);
+
+    if (newCount % 5 === 0) {
+      showMessage('🎉 مبروك! كملت 5 حلقات وحلاقتك الجاية مجاناً في صالون عمر!', 'success');
+    } else {
+      showMessage('✅ تم تسجيل حلاقتك بنجاح! نورت صالون عمر', 'success');
+    }
+  }
+
+  function showMessage(text, type) {
+    const msg = document.getElementById('status-msg');
+    msg.innerText = text;
+    msg.className = `alert alert-${type}`;
+    msg.style.display = 'block';
+  }
+
+  function logout() {
+    localStorage.removeItem('omar_salon_phone');
+    location.reload();
+  }
+</script>
+</body>
+</html>

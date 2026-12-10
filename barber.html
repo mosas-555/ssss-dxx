@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>إدارة صالون عمر | كود الحلاقة</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body>
+
+<div class="container">
+  <div class="header">
+    <span class="brand-badge">لوحة تحكم الحلاق</span>
+    <h1>صالون عمر</h1>
+    <p class="subtitle">توليد كود حلاقة مؤقت للعميل</p>
+  </div>
+
+  <!-- قفل حماية لعمر -->
+  <div id="pin-section">
+    <input type="password" id="barber-pin" placeholder="أدخل رمز الحلاق السري">
+    <button class="btn" onclick="checkPin()">دخول</button>
+  </div>
+
+  <!-- شاشة توليد الكود -->
+  <div id="barber-panel" class="hidden">
+    <button class="btn" onclick="generateNewQR()">✨ إنشاء QR Code جديد للزبون</button>
+
+    <div id="qr-box" class="hidden">
+      <div id="qrcode"></div>
+      <div class="timer" id="timer-text">صالح لمدة: 03:00</div>
+    </div>
+
+    <div id="scan-notification" class="alert alert-success"></div>
+  </div>
+</div>
+
+<script>
+  const SUPABASE_URL = 'https://ykpnrnfguhifjgxejvyw.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_ViUALrmdoNHkjvxwbin0Gw_2CVLR3ND';
+  const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  const BARBER_PIN = "1234";
+  let countdownInterval = null;
+  let activeToken = null;
+
+  function checkPin() {
+    const pin = document.getElementById('barber-pin').value;
+    if (pin === BARBER_PIN) {
+      document.getElementById('pin-section').classList.add('hidden');
+      document.getElementById('barber-panel').classList.remove('hidden');
+      listenToScans();
+    } else {
+      alert('الرمز السري غير صحيح');
+    }
+  }
+
+  async function generateNewQR() {
+    activeToken = 'OMAR-' + Math.random().toString(36).substring(2, 10).toUpperCase() + '-' + Date.now();
+
+    await db.from('qr_tokens').insert([{ token: activeToken }]);
+
+    document.getElementById('scan-notification').style.display = 'none';
+    const qrBox = document.getElementById('qr-box');
+    qrBox.classList.remove('hidden');
+
+    const qrContainer = document.getElementById('qrcode');
+    qrContainer.innerHTML = '';
+    new QRCode(qrContainer, {
+      text: activeToken,
+      width: 210,
+      height: 210,
+      colorDark: "#6B1D2F",
+      colorLight: "#FFFFFF"
+    });
+
+    startTimer(180);
+  }
+
+  function startTimer(seconds) {
+    clearInterval(countdownInterval);
+    let remaining = seconds;
+    const timerEl = document.getElementById('timer-text');
+
+    countdownInterval = setInterval(() => {
+      remaining--;
+      const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
+      const secs = String(remaining % 60).padStart(2, '0');
+      timerEl.innerText = `صالح لمدة: ${mins}:${secs}`;
+
+      if (remaining <= 0) {
+        clearInterval(countdownInterval);
+        document.getElementById('qr-box').classList.add('hidden');
+      }
+    }, 1000);
+  }
+
+  function listenToScans() {
+    db.channel('qr-updates')
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'qr_tokens' }, payload => {
+        const updated = payload.new;
+        if (updated.token === activeToken && updated.is_used) {
+          clearInterval(countdownInterval);
+          document.getElementById('qr-box').classList.add('hidden');
+
+          const notif = document.getElementById('scan-notification');
+          notif.innerText = `✅ تم المسح بنجاح! العميل (${updated.used_by_name}) سجل حلاقته.`;
+          notif.style.display = 'block';
+          activeToken = null;
+        }
+      })
+      .subscribe();
+  }
+</script>
+</body>
+</html>
